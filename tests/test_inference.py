@@ -9,6 +9,8 @@ from PIL import Image
 
 from wyolo.inference.engine_exporter import (
     _compute_engine_cache_name,
+    _get_runtime_cache_tag,
+    _resolve_safe_workspace,
     export_to_engine,
     read_engine_metadata,
 )
@@ -187,14 +189,65 @@ class TestEngineExporter:
         assert parsed["names"]["0"] == "bollo"
 
         name_a = _compute_engine_cache_name(
-            "/models/car_angle/best.pt", 224, 16, 16, False, True
+            "/models/car_angle/best.pt",
+            224,
+            16,
+            16,
+            False,
+            True,
+            runtime_tag="sm86_trt11.4",
         )
         name_b = _compute_engine_cache_name(
-            "/models/car_parts/best.pt", 640, 16, 16, False, True
+            "/models/car_parts/best.pt",
+            640,
+            16,
+            16,
+            False,
+            True,
+            runtime_tag="sm86_trt11.4",
+        )
+        name_c = _compute_engine_cache_name(
+            "/models/car_parts/best.pt",
+            640,
+            16,
+            16,
+            False,
+            True,
+            runtime_tag="sm75_trt11.4",
         )
         assert name_a != name_b
-        assert name_a.endswith(".engine")
-        assert name_b.endswith(".engine")
+        assert name_b != name_c
+        assert name_a.endswith("_sm86_trt11.4.engine")
+        assert name_c.endswith("_sm75_trt11.4.engine")
+
+    def test_runtime_tag_and_safe_workspace(self) -> None:
+        """Verify GPU/TensorRT runtime tag formatting and VRAM-based workspace limits.
+
+        Validates that _get_runtime_cache_tag encodes compute capability and TensorRT
+        version, and _resolve_safe_workspace selects 1/2/4 GiB based on GPU VRAM
+        while respecting explicit user overrides.
+        """
+        assert _resolve_safe_workspace(0, 3) == 3
+
+        with patch("torch.cuda.is_available", return_value=True):
+            with patch("torch.cuda.get_device_capability", return_value=(8, 6)):
+                tag = _get_runtime_cache_tag(0)
+                assert tag.startswith("sm86_")
+
+            props_4gb = MagicMock()
+            props_4gb.total_memory = 4 * (1024**3)
+            with patch("torch.cuda.get_device_properties", return_value=props_4gb):
+                assert _resolve_safe_workspace(0, None) == 1
+
+            props_12gb = MagicMock()
+            props_12gb.total_memory = 12 * (1024**3)
+            with patch("torch.cuda.get_device_properties", return_value=props_12gb):
+                assert _resolve_safe_workspace(0, None) == 2
+
+            props_24gb = MagicMock()
+            props_24gb.total_memory = 24 * (1024**3)
+            with patch("torch.cuda.get_device_properties", return_value=props_24gb):
+                assert _resolve_safe_workspace(0, None) == 4
 
 
 class TestTensorRTEngine:
@@ -465,6 +518,7 @@ class TestYOLOInference:
             max_batch_size=4,
             auto_engine=False,
             device=0,
+            workspace=2,
         )
         ctx = step({"image": np.zeros((64, 64, 3), dtype=np.uint8)})
         assert len(ctx["model_results"]) == 1
@@ -480,6 +534,7 @@ class TestYOLOInference:
             profiling=False,
             task="detect",
             device=0,
+            workspace=2,
         )
 
 
