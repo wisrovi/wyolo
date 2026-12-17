@@ -5,9 +5,17 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/wyolo"]
 
+[tool.hatch.build.targets.sdist]
+exclude = [
+    "examples/examples models",
+    "*.pt",
+    "*.engine",
+    "*.onnx",
+]
+
 [project]
 name = "wyolo"
-version = "2.3.3"
+version = "2.4.0"
 description = "Professional YOLO training library with MLOps integration and TensorRT accelerated inference"
 readme = "README.md"
 license = {file = "LICENSE"}
