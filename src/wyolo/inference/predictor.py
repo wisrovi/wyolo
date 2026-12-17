@@ -20,7 +20,7 @@ from ultralytics import YOLO
 from .async_engine import AsyncInferenceFuture, AsyncWorkerPool
 from .claim_resolver import ClaimResolver
 from .dynamic_batcher import DynamicBatcher
-from .engine_exporter import ensure_tensorrt_engine
+from .engine_exporter import ensure_tensorrt_engine, read_engine_metadata
 from .profiler import LatencyBreakdown
 from .tensorrt_engine import TRT_AVAILABLE, TensorRTYOLO
 from .zero_copy import is_cupy_array, is_torch_cuda_tensor
@@ -42,6 +42,11 @@ class YOLOInference:
         profiling: bool = False,
         enable_microbatching: bool = False,
         microbatch_delay_ms: float = 3.0,
+        task: Optional[str] = None,
+        nms: Optional[bool] = None,
+        dynamic: bool = True,
+        data: Optional[str] = None,
+        device: int = 0,
     ) -> None:
         """Initialize YOLOInference predictor.
 
@@ -59,6 +64,11 @@ class YOLOInference:
             profiling (bool): Enable latency profiling and bottleneck alerts.
             enable_microbatching (bool): Enable temporal micro-batching. Defaults to False.
             microbatch_delay_ms (float): Temporal window in ms. Defaults to 3.0.
+            task (Optional[str]): Explicit YOLO task ('detect', 'segment', 'classify', etc.).
+            nms (Optional[bool]): Embed NMS during TensorRT export. Defaults to True when None.
+            dynamic (bool): Enable dynamic batching during TensorRT export. Defaults to True.
+            data (Optional[str]): Calibration dataset YAML path for INT8 export.
+            device (int): CUDA device index for TensorRT compilation. Defaults to 0.
 
         Raises:
             FileNotFoundError: If model file does not exist.
@@ -80,7 +90,12 @@ class YOLOInference:
                 half=half_mode,
                 int8=int8_mode,
                 quantization=quantization,
+                data=data,
+                dynamic=dynamic,
                 batch=effective_batch,
+                nms=True if nms is None else nms,
+                device=device,
+                task=task,
             )
 
         self.model_path: str = model_path
@@ -93,10 +108,19 @@ class YOLOInference:
         self.profiling: bool = profiling
 
         self.is_engine: bool = model_path.endswith(".engine")
+        engine_meta = read_engine_metadata(model_path) if self.is_engine else {}
+        resolved_task: Optional[str] = task or (
+            str(engine_meta["task"]) if engine_meta.get("task") else None
+        )
+        self.task: Optional[str] = resolved_task
+
+        if not self.class_names and isinstance(engine_meta.get("names"), dict):
+            self.class_names = {int(k): str(v) for k, v in engine_meta["names"].items()}
+
         self.trt_model: Optional[TensorRTYOLO] = None
         self.pt_model: Optional[YOLO] = None
 
-        if self.is_engine and TRT_AVAILABLE:
+        if self.is_engine and TRT_AVAILABLE and resolved_task in (None, "detect"):
             try:
                 self.trt_model = TensorRTYOLO(
                     engine_path=model_path,
@@ -110,10 +134,21 @@ class YOLOInference:
                 logger.warning(
                     f"Direct TensorRTYOLO load failed ({e}), falling back to Ultralytics engine."
                 )
-                self.pt_model = YOLO(model_path)
+                self.pt_model = (
+                    YOLO(model_path, task=resolved_task)
+                    if resolved_task is not None
+                    else YOLO(model_path)
+                )
         else:
-            self.pt_model = YOLO(model_path)
+            self.pt_model = (
+                YOLO(model_path, task=resolved_task)
+                if resolved_task is not None
+                else YOLO(model_path)
+            )
             logger.info(f"Loaded model via Ultralytics: {model_path}")
+
+        if self.task is None and self.pt_model is not None:
+            self.task = getattr(self.pt_model, "task", None)
 
         if (
             not self.class_names
@@ -313,13 +348,12 @@ class YOLOInference:
         profiler = LatencyBreakdown() if self.profiling else None
         t_start = time.perf_counter()
 
-        # Step 1: Preprocess
-        t_pre = time.perf_counter()
-        preprocessed_list = [self._preprocess_image(src) for src in sources]
-        if profiler:
-            profiler.preprocess_ms = (time.perf_counter() - t_pre) * 1000.0
-
         if self.trt_model is not None:
+            t_pre = time.perf_counter()
+            preprocessed_list = [self._preprocess_image(src) for src in sources]
+            if profiler:
+                profiler.preprocess_ms = (time.perf_counter() - t_pre) * 1000.0
+
             batch_tensor = np.stack(preprocessed_list, axis=0)
 
             t_gpu = time.perf_counter()
@@ -341,6 +375,7 @@ class YOLOInference:
             return results
 
         if self.pt_model is not None:
+            t_pre = time.perf_counter()
             decoded_images: List[Any] = []
             for src in sources:
                 src_resolved = self._resolve_source_to_image(src)
@@ -352,6 +387,8 @@ class YOLOInference:
                     )
                 else:
                     decoded_images.append(src_resolved)
+            if profiler:
+                profiler.preprocess_ms = (time.perf_counter() - t_pre) * 1000.0
 
             t_gpu = time.perf_counter()
             results = self.pt_model.predict(
@@ -371,21 +408,67 @@ class YOLOInference:
                     xyxy = r.boxes.xyxy.cpu().numpy()
                     confs = r.boxes.conf.cpu().numpy()
                     classes = r.boxes.cls.cpu().numpy()
+                    masks_xy = (
+                        r.masks.xy
+                        if hasattr(r, "masks")
+                        and r.masks is not None
+                        and hasattr(r.masks, "xy")
+                        and isinstance(r.masks.xy, (list, tuple))
+                        else None
+                    )
 
-                    for box, score, cls_id in zip(xyxy, confs, classes):
+                    for idx, (box, score, cls_id) in enumerate(
+                        zip(xyxy, confs, classes)
+                    ):
                         cid = int(cls_id)
                         name = self.class_names.get(cid) or (
                             r.names.get(cid) if hasattr(r, "names") else str(cid)
                         )
                         x1, y1, x2, y2 = [int(round(coord)) for coord in box]
+                        det: Dict[str, Any] = {
+                            "bbox": [x1, y1, x2, y2],
+                            "conf": round(float(score), 4),
+                            "conf_percentage": round(float(score) * 100.0, 2),
+                            "class_id": cid,
+                            "name": name,
+                            "status": True,
+                        }
+                        if masks_xy is not None and idx < len(masks_xy):
+                            det["masks"] = masks_xy[idx].tolist()
+                        dets.append(det)
+                elif hasattr(r, "probs") and r.probs is not None:
+                    top1_id = int(r.probs.top1)
+                    top1_conf = float(r.probs.top1conf)
+                    if top1_conf >= active_conf:
+                        name = self.class_names.get(top1_id) or (
+                            r.names.get(top1_id)
+                            if hasattr(r, "names")
+                            else str(top1_id)
+                        )
+                        top5_entries: List[Dict[str, Any]] = []
+                        if hasattr(r.probs, "top5") and hasattr(r.probs, "top5conf"):
+                            for c5, s5 in zip(r.probs.top5, r.probs.top5conf):
+                                c5_int = int(c5)
+                                c5_name = self.class_names.get(c5_int) or (
+                                    r.names.get(c5_int)
+                                    if hasattr(r, "names")
+                                    else str(c5_int)
+                                )
+                                top5_entries.append(
+                                    {
+                                        "class_id": c5_int,
+                                        "name": c5_name,
+                                        "conf": round(float(s5), 4),
+                                    }
+                                )
                         dets.append(
                             {
-                                "bbox": [x1, y1, x2, y2],
-                                "conf": round(float(score), 4),
-                                "conf_percentage": round(float(score) * 100.0, 2),
-                                "class_id": cid,
+                                "class_id": top1_id,
                                 "name": name,
+                                "conf": round(top1_conf, 4),
+                                "conf_percentage": round(top1_conf * 100.0, 2),
                                 "status": True,
+                                "top5": top5_entries,
                             }
                         )
                 batch_res.append(dets)
