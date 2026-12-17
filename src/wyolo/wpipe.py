@@ -50,6 +50,10 @@ class WYoloInferenceStep:
     input_key: str = "image"
     output_key: str = "model_results"
     profiling: bool = False
+    task: Optional[str] = None
+    max_batch_size: Optional[int] = None
+    auto_engine: bool = True
+    device: int = 0
 
     def __init__(
         self,
@@ -62,6 +66,10 @@ class WYoloInferenceStep:
         output_key: Optional[str] = None,
         profiling: Optional[bool] = None,
         redis_client: Optional[Any] = None,
+        task: Optional[str] = None,
+        max_batch_size: Optional[int] = None,
+        auto_engine: Optional[bool] = None,
+        device: Optional[int] = None,
     ) -> None:
         """Initialize WYoloInferenceStep.
 
@@ -75,6 +83,10 @@ class WYoloInferenceStep:
             output_key (Optional[str]): Context key to store detections.
             profiling (Optional[bool]): Enable latency profiling. Defaults to False.
             redis_client (Optional[Any]): Redis client for Claim-Check resolution. Defaults to None.
+            task (Optional[str]): Explicit YOLO task ('detect', 'segment', 'classify', etc.).
+            max_batch_size (Optional[int]): Maximum batch size for TensorRT execution.
+            auto_engine (Optional[bool]): Auto-resolve or compile TensorRT engine. Defaults to True.
+            device (Optional[int]): CUDA device index for TensorRT compilation. Defaults to 0.
         """
         self.model_path = model_path or self.model_path
         self.conf = conf if conf is not None else self.conf
@@ -84,6 +96,12 @@ class WYoloInferenceStep:
         self.input_key = input_key or self.input_key
         self.output_key = output_key or self.output_key
         self.profiling = profiling if profiling is not None else self.profiling
+        self.task = task if task is not None else self.task
+        self.max_batch_size = (
+            max_batch_size if max_batch_size is not None else self.max_batch_size
+        )
+        self.auto_engine = auto_engine if auto_engine is not None else self.auto_engine
+        self.device = device if device is not None else self.device
 
         self.predictor: Optional[YOLOInference] = None
         if self.model_path:
@@ -92,8 +110,12 @@ class WYoloInferenceStep:
                 conf=self.conf,
                 imgsz=self.imgsz,
                 quantization=self.quantization,
+                max_batch_size=self.max_batch_size,
+                auto_engine=self.auto_engine,
                 redis_client=redis_client,
                 profiling=self.profiling,
+                task=self.task,
+                device=self.device,
             )
 
     def __call__(self, context: Any) -> Any:
@@ -114,7 +136,11 @@ class WYoloInferenceStep:
                 conf=self.conf,
                 imgsz=self.imgsz,
                 quantization=self.quantization,
+                max_batch_size=self.max_batch_size,
+                auto_engine=self.auto_engine,
                 profiling=self.profiling,
+                task=self.task,
+                device=self.device,
             )
 
         # Extract image source from context without truthiness ambiguity on NumPy arrays
