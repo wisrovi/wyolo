@@ -54,6 +54,7 @@ class WYoloInferenceStep:
     max_batch_size: Optional[int] = None
     auto_engine: bool = True
     device: int = 0
+    workspace: Optional[int] = None
 
     def __init__(
         self,
@@ -70,6 +71,7 @@ class WYoloInferenceStep:
         max_batch_size: Optional[int] = None,
         auto_engine: Optional[bool] = None,
         device: Optional[int] = None,
+        workspace: Optional[int] = None,
     ) -> None:
         """Initialize WYoloInferenceStep.
 
@@ -87,6 +89,7 @@ class WYoloInferenceStep:
             max_batch_size (Optional[int]): Maximum batch size for TensorRT execution.
             auto_engine (Optional[bool]): Auto-resolve or compile TensorRT engine. Defaults to True.
             device (Optional[int]): CUDA device index for TensorRT compilation. Defaults to 0.
+            workspace (Optional[int]): TensorRT workspace memory limit in GiB. Defaults to None.
         """
         self.model_path = model_path or self.model_path
         self.conf = conf if conf is not None else self.conf
@@ -102,6 +105,7 @@ class WYoloInferenceStep:
         )
         self.auto_engine = auto_engine if auto_engine is not None else self.auto_engine
         self.device = device if device is not None else self.device
+        self.workspace = workspace if workspace is not None else self.workspace
 
         self.predictor: Optional[YOLOInference] = None
         if self.model_path:
@@ -116,6 +120,7 @@ class WYoloInferenceStep:
                 profiling=self.profiling,
                 task=self.task,
                 device=self.device,
+                workspace=self.workspace,
             )
 
     def __call__(self, context: Any) -> Any:
@@ -141,6 +146,7 @@ class WYoloInferenceStep:
                 profiling=self.profiling,
                 task=self.task,
                 device=self.device,
+                workspace=self.workspace,
             )
 
         # Extract image source from context without truthiness ambiguity on NumPy arrays
