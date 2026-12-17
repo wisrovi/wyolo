@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.4.0] - 2026-12-17
+### Added
+- **Multi-Task Unified Inference (`detect`, `segment`, `classify`):** Extended `YOLOInference` and `WYoloInferenceStep` to support classification (`r.probs` top-1/top-5 canonical outputs) and segmentation (`r.masks.xy` polygons alongside bounding boxes), plus optional `task`, `nms`, `dynamic`, `data`, `device`, `max_batch_size`, and `auto_engine` parameters with full backward compatibility.
+- **Automatic `.engine` Metadata Extraction:** Added `read_engine_metadata` to parse embedded Ultralytics JSON headers (`task`, `names`) from `.engine` files, eliminating `"Unable to automatically guess model task"` warnings and enabling `classes_filter` with TensorRT engines.
+
+### Fixed
+- **Smart TensorRT Export Defaults:** Automatically disables `nms=False` during TensorRT export for `classify` and end-to-end models (e.g., YOLOv10) while keeping `nms=True` for standard detection models.
+- **Collision-Free & Version-Safe Engine Cache:** Validated TensorRT runtime compatibility before reusing adjacent `.engine` files; incompatible engines are safely recompiled into `/tmp/trt_engines` using a collision-free SHA-256 cache key without overwriting existing files.
+- **TensorRT Topology Validation:** `TensorRTYOLO.__init__` now validates 2-tensor `(B, N, 6)` detection topology before allocating CUDA buffers, allowing clean fallback to Ultralytics `AutoBackend` for segmentation/classification engines.
+- **Synchronized Export Tests & Version:** Updated `test_package_exports.py` and bumped package version to `2.4.0`.
+
 ## [2.3.3] - 2026-11-16
 ### Fixed
 - **Synchronized Internal Package Version:** Updated internal `__version__` string in `src/wyolo/__init__.py` to match release 2.3.3.
