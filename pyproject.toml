@@ -15,7 +15,7 @@ exclude = [
 
 [project]
 name = "wyolo"
-version = "2.4.0"
+version = "2.4.1"
 description = "Professional YOLO training library with MLOps integration and TensorRT accelerated inference"
 readme = "README.md"
 license = {file = "LICENSE"}
@@ -98,6 +98,7 @@ tensorrt = [
     "litserve>=0.2.0",
     "tensorrt>=8.6.0; platform_system != 'Darwin'",
     "pycuda>=2022.1; platform_system != 'Darwin'",
+    "onnxruntime-gpu>=1.17.0; platform_system != 'Darwin'",
 ]
 
 [project.urls]
