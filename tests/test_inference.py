@@ -7,10 +7,15 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from wyolo.inference.engine_exporter import export_to_engine
+from wyolo.inference.engine_exporter import (
+    _compute_engine_cache_name,
+    export_to_engine,
+    read_engine_metadata,
+)
 from wyolo.inference.predictor import YOLOInference
 from wyolo.inference.server import YOLOTensorRTAPI, serve_yolo
 from wyolo.inference.tensorrt_engine import TensorRTYOLO
+from wyolo.wpipe import WYoloInferenceStep
 
 
 class TestEngineExporter:
@@ -85,6 +90,111 @@ class TestEngineExporter:
             nms=True,
             device=0,
         )
+
+    @patch("wyolo.inference.engine_exporter.YOLO")
+    @patch("os.path.exists")
+    def test_export_disables_nms_for_classify(
+        self, mock_exists: MagicMock, mock_yolo: MagicMock
+    ) -> None:
+        """Verify classification models force nms=False during TensorRT export.
+
+        Validates that passing nms=True (the default) on a model with task='classify'
+        automatically overrides nms to False to avoid Ultralytics AssertionError.
+        """
+        mock_exists.return_value = True
+        mock_model = MagicMock()
+        mock_model.task = "classify"
+        mock_model.export.return_value = "/tmp/cls_model.engine"
+        mock_yolo.return_value = mock_model
+
+        result = export_to_engine(
+            model_path="/tmp/cls_model.pt",
+            imgsz=224,
+            half=True,
+            batch=16,
+            nms=True,
+            task="classify",
+        )
+
+        assert result == "/tmp/cls_model.engine"
+        mock_yolo.assert_called_once_with("/tmp/cls_model.pt", task="classify")
+        mock_model.export.assert_called_once_with(
+            format="engine",
+            imgsz=224,
+            half=True,
+            int8=False,
+            dynamic=True,
+            batch=16,
+            nms=False,
+            device=0,
+        )
+
+    @patch("wyolo.inference.engine_exporter.YOLO")
+    @patch("os.path.exists")
+    def test_export_disables_nms_for_end2end(
+        self, mock_exists: MagicMock, mock_yolo: MagicMock
+    ) -> None:
+        """Verify end-to-end models (e.g. YOLOv10) force nms=False during export.
+
+        Validates that when model.model.end2end is explicitly True, export_to_engine
+        disables nms before invoking Ultralytics export.
+        """
+        mock_exists.return_value = True
+        mock_model = MagicMock()
+        mock_model.task = "detect"
+        mock_model.model.end2end = True
+        mock_model.export.return_value = "/tmp/yolov10.engine"
+        mock_yolo.return_value = mock_model
+
+        result = export_to_engine(
+            model_path="/tmp/yolov10.pt",
+            imgsz=1280,
+            half=True,
+            batch=4,
+            nms=True,
+        )
+
+        assert result == "/tmp/yolov10.engine"
+        mock_model.export.assert_called_once_with(
+            format="engine",
+            imgsz=1280,
+            half=True,
+            int8=False,
+            dynamic=True,
+            batch=4,
+            nms=False,
+            device=0,
+        )
+
+    def test_read_engine_metadata_and_cache_hash(self, tmp_path: Any) -> None:
+        """Verify Ultralytics JSON header parsing and collision-free cache naming.
+
+        Validates that read_engine_metadata extracts 'task' and 'names' from an
+        engine header and that _compute_engine_cache_name produces distinct names
+        for different models sharing the same filename (e.g. best.pt).
+        """
+        import json
+
+        meta = {"task": "segment", "names": {"0": "bollo", "1": "roce"}}
+        meta_bytes = json.dumps(meta).encode("utf-8")
+        engine_file = tmp_path / "best.engine"
+        engine_file.write_bytes(
+            len(meta_bytes).to_bytes(4, byteorder="little") + meta_bytes + b"PLAN"
+        )
+
+        parsed = read_engine_metadata(str(engine_file))
+        assert parsed["task"] == "segment"
+        assert parsed["names"]["0"] == "bollo"
+
+        name_a = _compute_engine_cache_name(
+            "/models/car_angle/best.pt", 224, 16, 16, False, True
+        )
+        name_b = _compute_engine_cache_name(
+            "/models/car_parts/best.pt", 640, 16, 16, False, True
+        )
+        assert name_a != name_b
+        assert name_a.endswith(".engine")
+        assert name_b.endswith(".engine")
 
 
 class TestTensorRTEngine:
@@ -218,6 +328,159 @@ class TestYOLOInference:
         bytes_res = predictor.predict_bytes(encoded.tobytes())
         assert len(bytes_res) == 1
         assert bytes_res[0]["name"] == "car"
+
+    @patch("wyolo.inference.predictor.YOLO")
+    @patch("os.path.exists")
+    def test_predict_classify_flow(
+        self, mock_exists: MagicMock, mock_yolo: MagicMock
+    ) -> None:
+        """Verify classification predictions extract top1 and top5 from r.probs.
+
+        Validates that YOLOInference returns canonical classification dictionaries
+        when the Ultralytics result contains probs instead of boxes, and honors conf.
+        """
+        mock_exists.return_value = True
+        mock_model = MagicMock()
+        mock_model.task = "classify"
+        mock_model.names = {0: "0", 1: "90", 2: "180"}
+
+        mock_probs = MagicMock()
+        mock_probs.top1 = 1
+        mock_probs.top1conf = 0.88
+        mock_probs.top5 = [1, 0]
+        mock_probs.top5conf = [0.88, 0.10]
+
+        mock_pred = MagicMock()
+        mock_pred.boxes = None
+        mock_pred.probs = mock_probs
+        mock_pred.names = mock_model.names
+        mock_model.predict.return_value = [mock_pred]
+        mock_yolo.return_value = mock_model
+
+        predictor = YOLOInference(
+            model_path="/tmp/angle.pt", conf=0.25, imgsz=224, auto_engine=False
+        )
+        results = predictor.predict(np.zeros((224, 224, 3), dtype=np.uint8))
+
+        assert len(results) == 1
+        assert results[0]["class_id"] == 1
+        assert results[0]["name"] == "90"
+        assert results[0]["conf"] == 0.88
+        assert results[0]["conf_percentage"] == 88.0
+        assert results[0]["status"] is True
+        assert len(results[0]["top5"]) == 2
+
+    @patch("wyolo.inference.predictor.YOLO")
+    @patch("os.path.exists")
+    def test_predict_segment_flow(
+        self, mock_exists: MagicMock, mock_yolo: MagicMock
+    ) -> None:
+        """Verify segmentation predictions preserve bbox keys and include masks.
+
+        Validates that when r.masks.xy is present, YOLOInference keeps all
+        detection fields intact and appends the 'masks' polygon coordinates.
+        """
+        mock_exists.return_value = True
+        mock_model = MagicMock()
+        mock_model.task = "segment"
+        mock_model.names = {0: "bollo"}
+
+        mock_box = MagicMock()
+        mock_box.__len__.return_value = 1
+        mock_box.xyxy.cpu().numpy.return_value = np.array([[10.0, 20.0, 50.0, 60.0]])
+        mock_box.conf.cpu().numpy.return_value = np.array([0.91])
+        mock_box.cls.cpu().numpy.return_value = np.array([0.0])
+
+        mock_masks = MagicMock()
+        mock_masks.xy = [np.array([[10.0, 20.0], [50.0, 20.0], [50.0, 60.0]])]
+
+        mock_pred = MagicMock()
+        mock_pred.boxes = mock_box
+        mock_pred.masks = mock_masks
+        mock_pred.names = mock_model.names
+        mock_model.predict.return_value = [mock_pred]
+        mock_yolo.return_value = mock_model
+
+        predictor = YOLOInference(
+            model_path="/tmp/seg.pt", conf=0.25, imgsz=640, auto_engine=False
+        )
+        results = predictor.predict(np.zeros((640, 640, 3), dtype=np.uint8))
+
+        assert len(results) == 1
+        assert results[0]["name"] == "bollo"
+        assert results[0]["bbox"] == [10, 20, 50, 60]
+        assert "masks" in results[0]
+        assert len(results[0]["masks"]) == 3
+
+    @patch("wyolo.inference.predictor.YOLO")
+    def test_predict_engine_metadata_sets_task_and_names(
+        self, mock_yolo: MagicMock, tmp_path: Any
+    ) -> None:
+        """Verify loading a .engine file reads task and class_names from its header.
+
+        Validates that Ultralytics task guessing warning is avoided by passing the
+        extracted task explicitly to YOLO(model_path, task=...).
+        """
+        import json
+
+        meta = {"task": "segment", "names": {"0": "bollo", "1": "roce"}}
+        meta_bytes = json.dumps(meta).encode("utf-8")
+        engine_file = tmp_path / "best.engine"
+        engine_file.write_bytes(
+            len(meta_bytes).to_bytes(4, byteorder="little") + meta_bytes + b"PLAN"
+        )
+
+        mock_model = MagicMock()
+        mock_model.names = {0: "bollo", 1: "roce"}
+        mock_yolo.return_value = mock_model
+
+        predictor = YOLOInference(model_path=str(engine_file), imgsz=640)
+        assert predictor.task == "segment"
+        assert predictor.class_names == {0: "bollo", 1: "roce"}
+        mock_yolo.assert_called_once_with(str(engine_file), task="segment")
+
+    @patch("wyolo.wpipe.YOLOInference")
+    def test_wpipe_step_forwards_task_and_filters_classes(
+        self, mock_yolo_inf: MagicMock
+    ) -> None:
+        """Verify WYoloInferenceStep forwards new optional args and filters classes.
+
+        Validates backward-compatible initialization of WYoloInferenceStep with task,
+        max_batch_size, auto_engine, and device, plus classes_filter behavior.
+        """
+        mock_instance = MagicMock()
+        mock_instance.predict.return_value = [
+            {"name": "car", "conf": 0.9},
+            {"name": "person", "conf": 0.8},
+        ]
+        mock_yolo_inf.return_value = mock_instance
+
+        step = WYoloInferenceStep(
+            model_path="/tmp/model.pt",
+            conf=0.3,
+            imgsz=640,
+            quantization=16,
+            classes_filter=["car"],
+            task="detect",
+            max_batch_size=4,
+            auto_engine=False,
+            device=0,
+        )
+        ctx = step({"image": np.zeros((64, 64, 3), dtype=np.uint8)})
+        assert len(ctx["model_results"]) == 1
+        assert ctx["model_results"][0]["name"] == "car"
+        mock_yolo_inf.assert_called_once_with(
+            model_path="/tmp/model.pt",
+            conf=0.3,
+            imgsz=640,
+            quantization=16,
+            max_batch_size=4,
+            auto_engine=False,
+            redis_client=None,
+            profiling=False,
+            task="detect",
+            device=0,
+        )
 
 
 class TestLitServeAPI:
