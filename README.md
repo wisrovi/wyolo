@@ -301,8 +301,24 @@ For microservices deploying `wyolo` on GPU nodes (including heterogeneous Kubern
 pip install "wyolo[tensorrt]"
 ```
 
-* **Heterogeneous Kubernetes GPU Nodes:** Mount a shared PVC to `TRT_CACHE_DIR` (defaults to `/tmp/trt_engines`). `wyolo` automatically partitions cached engines by GPU compute capability and TensorRT version (`<name>_<hash>_smXX_trtYY.engine`) and auto-tunes `workspace` from detected node VRAM.
+* **Heterogeneous Kubernetes GPU Nodes:** Mount a shared PVC (`ReadWriteMany`) to `TRT_CACHE_DIR` (defaults to `/tmp/trt_engines`). `wyolo` automatically partitions cached engines by GPU compute capability and TensorRT version (`<name>_<hash>_smXX_trtYY.engine`) and auto-tunes `workspace` from detected node VRAM.
 * **Fast Microservice Startup:** Set `dynamic=False` when input resolution and batch size are fixed, size `max_batch_size` to your real workload (e.g., `1`–`4` for `1280x1280`), and configure a Kubernetes `startupProbe` with enough margin for the first cold-cache compilation; subsequent restarts hit the cache in under 1 second.
+
+```yaml
+# Example Kubernetes Deployment snippet for shared TensorRT engine cache
+env:
+  - name: TRT_CACHE_DIR
+    value: /cache/trt_engines
+volumeMounts:
+  - name: trt-engine-cache
+    mountPath: /cache/trt_engines
+startupProbe:
+  httpGet:
+    path: /health
+    port: 8000
+  failureThreshold: 30
+  periodSeconds: 10
+```
 
 ---
 
@@ -344,6 +360,10 @@ All unit tests can be executed inside a clean Docker container matching the prod
 ---
 
 ## 📜 Changelog
+### Version 2.4.2 - 2026-12-17
+* **Documentation Polish:** Added concrete Kubernetes Deployment YAML snippet (`TRT_CACHE_DIR`, `volumeMounts`, `startupProbe`) in `README.md`.
+* **Version Update:** Bumped version to `2.4.2`.
+
 ### Version 2.4.1 - 2026-12-17
 * **Kubernetes Heterogeneous GPU Support:** Partitioned TensorRT engine cache by GPU compute capability (`sm_XX`) and TensorRT version, added automatic VRAM-safe `workspace` selection, exposed `workspace` in `YOLOInference` and `WYoloInferenceStep`, added `onnxruntime-gpu` to `wyolo[tensorrt]`, and documented Docker/Kubernetes deployment best practices.
 * **Version Update:** Bumped version to `2.4.1`.
