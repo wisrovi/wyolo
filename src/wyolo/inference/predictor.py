@@ -47,6 +47,7 @@ class YOLOInference:
         dynamic: bool = True,
         data: Optional[str] = None,
         device: int = 0,
+        workspace: Optional[int] = None,
     ) -> None:
         """Initialize YOLOInference predictor.
 
@@ -69,6 +70,7 @@ class YOLOInference:
             dynamic (bool): Enable dynamic batching during TensorRT export. Defaults to True.
             data (Optional[str]): Calibration dataset YAML path for INT8 export.
             device (int): CUDA device index for TensorRT compilation. Defaults to 0.
+            workspace (Optional[int]): TensorRT workspace memory limit in GiB. Defaults to None.
 
         Raises:
             FileNotFoundError: If model file does not exist.
@@ -96,6 +98,7 @@ class YOLOInference:
                 nms=True if nms is None else nms,
                 device=device,
                 task=task,
+                workspace=workspace,
             )
 
         self.model_path: str = model_path
