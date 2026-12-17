@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.4.1] - 2026-12-17
+### Added
+- **GPU & TensorRT-Partitioned Engine Cache (`_get_runtime_cache_tag`):** Partitioned cached `.engine` filenames by GPU compute capability (`sm_XX`) and TensorRT version, allowing shared Kubernetes PVCs (`TRT_CACHE_DIR`) across heterogeneous GPU nodes without collisions.
+- **Automatic VRAM-Safe Workspace Selection (`_resolve_safe_workspace`):** Automatically caps TensorRT workspace memory based on detected GPU VRAM (1 GiB for <=6.5 GiB, 2 GiB for <=12.5 GiB, 4 GiB for larger GPUs) when `workspace=None`, preventing OOM tactics on smaller nodes.
+- **Exposed `workspace` Parameter:** Added optional `workspace` argument to `YOLOInference` and `WYoloInferenceStep` with full backward compatibility.
+- **GPU ONNX Runtime in `wyolo[tensorrt]` Extra:** Added `onnxruntime-gpu` to the `tensorrt` optional dependency group in `pyproject.toml` to accelerate FP16 ModelOpt AutoCast on GPU.
+- **Multi-Task Example Script:** Added `examples/03_multitask_tensorrt_inference.py` demonstrating `YOLOInference` and `WYoloInferenceStep` across tasks.
+
 ## [2.4.0] - 2026-12-17
 ### Added
 - **Multi-Task Unified Inference (`detect`, `segment`, `classify`):** Extended `YOLOInference` and `WYoloInferenceStep` to support classification (`r.probs` top-1/top-5 canonical outputs) and segmentation (`r.masks.xy` polygons alongside bounding boxes), plus optional `task`, `nms`, `dynamic`, `data`, `device`, `max_batch_size`, and `auto_engine` parameters with full backward compatibility.
