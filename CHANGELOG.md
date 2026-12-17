@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.4.2] - 2026-12-17
+### Changed
+- **Kubernetes Deployment Documentation:** Added concrete Kubernetes `TRT_CACHE_DIR` PVC mount and `startupProbe` YAML snippet to `README.md`.
+- Bumped version to `2.4.2`.
+
 ## [2.4.1] - 2026-12-17
 ### Added
 - **GPU & TensorRT-Partitioned Engine Cache (`_get_runtime_cache_tag`):** Partitioned cached `.engine` filenames by GPU compute capability (`sm_XX`) and TensorRT version, allowing shared Kubernetes PVCs (`TRT_CACHE_DIR`) across heterogeneous GPU nodes without collisions.
