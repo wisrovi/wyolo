@@ -1,5 +1,6 @@
 """TensorRT execution engine for accelerated YOLO inference using PyCUDA."""
 
+import json
 import os
 from typing import Any, Dict, List, Optional
 
@@ -53,12 +54,30 @@ class TensorRTYOLO:
 
         self.logger = trt.Logger(trt.Logger.WARNING)
         with open(engine_path, "rb") as engine_file:
-            with trt.Runtime(self.logger) as runtime:
-                self.engine = runtime.deserialize_cuda_engine(engine_file.read())
+            raw_bytes = engine_file.read()
+
+        payload = raw_bytes
+        if len(raw_bytes) >= 4:
+            meta_len = int.from_bytes(raw_bytes[:4], byteorder="little")
+            if 0 < meta_len < 1_000_000 and len(raw_bytes) > 4 + meta_len:
+                try:
+                    json.loads(raw_bytes[4 : 4 + meta_len].decode("utf-8"))
+                    payload = raw_bytes[4 + meta_len :]
+                except Exception:
+                    payload = raw_bytes
+
+        with trt.Runtime(self.logger) as runtime:
+            self.engine = runtime.deserialize_cuda_engine(payload)
 
         if self.engine is None:
             raise RuntimeError(
                 f"Failed to deserialize TensorRT engine from {engine_path}"
+            )
+
+        num_io = getattr(self.engine, "num_io_tensors", 2)
+        if num_io != 2:
+            raise ValueError(
+                f"TensorRTYOLO only supports 2-tensor detection engines, got {num_io} tensors."
             )
 
         self.context = self.engine.create_execution_context()
@@ -67,8 +86,15 @@ class TensorRTYOLO:
         self.input_name: str = self.engine.get_tensor_name(0)
         self.output_name: str = self.engine.get_tensor_name(1)
 
+        out_dims = tuple(self.engine.get_tensor_shape(self.output_name))
+        if len(out_dims) != 3 or out_dims[-1] != 6:
+            raise ValueError(
+                f"TensorRTYOLO expects output shape (B, N, 6), got {out_dims}."
+            )
+        num_preds = int(out_dims[1]) if int(out_dims[1]) > 0 else 300
+
         input_shape = (max_batch_size, 3, imgsz, imgsz)
-        output_shape = (max_batch_size, 300, 6)
+        output_shape = (max_batch_size, num_preds, 6)
 
         self.d_input = cuda.mem_alloc(int(np.prod(input_shape) * np.float32().nbytes))
         self.d_output = cuda.mem_alloc(int(np.prod(output_shape) * np.float32().nbytes))
