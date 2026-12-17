@@ -173,7 +173,7 @@ print(f"INT8 Engine ready: {engine_int8}")
 
 ### 3. Unified Python Predictor (`YOLOInference`)
 
-The `YOLOInference` engine transparently accepts `.engine` or `.pt` paths. If a `.pt` model is provided, it automatically verifies or compiles the optimized TensorRT engine on the fly.
+The `YOLOInference` engine transparently accepts `.engine` or `.pt` paths across **object detection (`detect`), instance segmentation (`segment`), and image classification (`classify`)** models. If a `.pt` model is provided, it automatically verifies or compiles the optimized TensorRT engine on the fly (disabling `nms` automatically for `classify` and end-to-end models such as YOLOv10, and reading `task`/`names` metadata from `.engine` headers).
 
 `YOLOInference` features a **polymorphic input interface** (`predict(source)`) supporting zero-boilerplate execution across any input type:
 
@@ -327,6 +327,10 @@ All unit tests can be executed inside a clean Docker container matching the prod
 ---
 
 ## 📜 Changelog
+### Version 2.4.0 - 2026-12-17
+* **Multi-Task Inference & TensorRT Hardening:** Added full `detect`, `segment` (with `masks`), and `classify` (`r.probs` top-1/top-5) support in `YOLOInference` and `WYoloInferenceStep`, automatic `.engine` JSON metadata parsing (`task` & `names`), collision-free hashed TensorRT cache, runtime compatibility checks, and automatic `nms=False` handling for classification and end-to-end models.
+* **Version Update:** Bumped version to `2.4.0`.
+
 ### Version 2.3.3 - 2026-11-16
 * **Synchronized Internal Package Version:** Updated internal `__version__` string in `src/wyolo/__init__.py` to match release 2.3.3.
 * **Permission-Unlocking Directory Purge in CleanFolderExtra:** Implemented recursive permission unlocking (`os.chmod(path, 0o777)`) and defensive error callbacks (`_onerror_unlock` + system-level purge) in `CleanFolderExtra`. Completely prevents write-protected or root-owned stale artifacts from persisting in mounted Docker volumes across consecutive training runs.
