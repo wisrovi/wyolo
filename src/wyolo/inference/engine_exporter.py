@@ -79,6 +79,70 @@ def _is_engine_compatible(engine_path: str) -> bool:
         return False
 
 
+def _get_runtime_cache_tag(device: int = 0) -> str:
+    """Return a runtime identifier combining GPU compute capability and TensorRT version.
+
+    Ensures compiled engines in a shared cache directory (e.g. Kubernetes PVC)
+    are partitioned by GPU architecture and TensorRT runtime version.
+
+    Args:
+        device (int): CUDA device index. Defaults to 0.
+
+    Returns:
+        str: Tag such as 'sm86_trt11.4' or 'cpu_notrt' when unavailable.
+    """
+    sm_tag = "cpu"
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            major, minor = torch.cuda.get_device_capability(device)
+            sm_tag = f"sm{major}{minor}"
+    except Exception:
+        sm_tag = "cpu"
+
+    trt_tag = "notrt"
+    try:
+        import tensorrt as trt
+
+        ver_parts = str(getattr(trt, "__version__", "")).split(".")
+        trt_tag = f"trt{'.'.join(ver_parts[:2])}" if ver_parts[0] else "trt"
+    except Exception:
+        trt_tag = "notrt"
+
+    return f"{sm_tag}_{trt_tag}"
+
+
+def _resolve_safe_workspace(device: int, workspace: Optional[int]) -> Optional[int]:
+    """Resolve a VRAM-safe TensorRT workspace limit in GiB for the current GPU.
+
+    Args:
+        device (int): CUDA device index.
+        workspace (Optional[int]): Explicit workspace limit in GiB, if provided.
+
+    Returns:
+        Optional[int]: Effective workspace limit in GiB.
+    """
+    if workspace is not None:
+        return workspace
+
+    try:
+        import torch
+
+        if not torch.cuda.is_available():
+            return None
+        total_vram_gib = torch.cuda.get_device_properties(device).total_memory / (
+            1024**3
+        )
+        if total_vram_gib <= 6.5:
+            return 1
+        if total_vram_gib <= 12.5:
+            return 2
+        return 4
+    except Exception:
+        return None
+
+
 def _compute_engine_cache_name(
     model_path: str,
     imgsz: int,
@@ -86,6 +150,7 @@ def _compute_engine_cache_name(
     quantization: Optional[int],
     int8: bool,
     half: bool,
+    runtime_tag: Optional[str] = None,
 ) -> str:
     """Build a collision-free cache filename for compiled TensorRT engines.
 
@@ -96,14 +161,16 @@ def _compute_engine_cache_name(
         quantization (Optional[int]): Quantization mode.
         int8 (bool): Whether INT8 is enabled.
         half (bool): Whether FP16 is enabled.
+        runtime_tag (Optional[str]): Optional GPU/TensorRT runtime tag.
 
     Returns:
         str: Cache filename ending in .engine.
     """
     base_name = os.path.splitext(os.path.basename(model_path))[0]
-    key = f"{os.path.abspath(model_path)}|{imgsz}|{batch}|{quantization}|{int8}|{half}"
+    tag = runtime_tag or _get_runtime_cache_tag()
+    key = f"{os.path.abspath(model_path)}|{imgsz}|{batch}|{quantization}|{int8}|{half}|{tag}"
     digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:12]
-    return f"{base_name}_{digest}.engine"
+    return f"{base_name}_{digest}_{tag}.engine"
 
 
 def export_to_engine(
@@ -237,6 +304,7 @@ def ensure_tensorrt_engine(
     device: int = 0,
     cache_dir: Optional[str] = None,
     task: Optional[str] = None,
+    workspace: Optional[int] = None,
 ) -> str:
     """Ensure a TensorRT engine exists for the model, compiling it if necessary.
 
@@ -259,6 +327,8 @@ def ensure_tensorrt_engine(
         device (int): CUDA device index to compile the engine on. Defaults to 0.
         cache_dir (Optional[str]): Custom directory for compiled engines.
         task (Optional[str]): Explicit YOLO task ('detect', 'segment', 'classify', etc.).
+        workspace (Optional[int]): TensorRT workspace memory limit in GiB. Defaults to None
+            (auto-tuned from available GPU VRAM).
 
     Returns:
         str: Path to the resolved model file (either .engine or original .pt fallback).
@@ -305,6 +375,7 @@ def ensure_tensorrt_engine(
         quantization=quantization,
         int8=int8,
         half=half,
+        runtime_tag=_get_runtime_cache_tag(device),
     )
     cached_engine = os.path.join(effective_cache_dir, cache_filename)
     if os.path.exists(cached_engine) and _is_engine_compatible(cached_engine):
@@ -357,6 +428,9 @@ def ensure_tensorrt_engine(
             return model_path
 
     try:
+        effective_workspace = _resolve_safe_workspace(
+            device=device, workspace=workspace
+        )
         engine_path = export_to_engine(
             model_path=export_source,
             imgsz=imgsz,
@@ -367,6 +441,7 @@ def ensure_tensorrt_engine(
             batch=batch,
             nms=nms,
             device=device,
+            workspace=effective_workspace,
             task=task,
         )
 
